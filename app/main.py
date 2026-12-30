@@ -17,7 +17,6 @@ from app.services.content_understanding_service import (
 )
 
 from app.models.invoice import ProcessedInvoice
-from app.database import initialize_database
 
 app = FastAPI(
     title="Document Intelligence Agent",
@@ -134,11 +133,6 @@ class QuestionRequest(BaseModel):
     question: str
     conversation_id: str | None = None
     document_name: str | None = None
-
-
-@app.on_event("startup")
-def startup():
-    initialize_database()
 
 
 @app.post("/api/ask")

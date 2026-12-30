@@ -9,4 +9,3 @@ azure-ai-projects
 azure-identity
 openai
 azure-search-documents
-sqlalchemy

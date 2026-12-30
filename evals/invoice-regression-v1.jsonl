@@ -1,0 +1,11 @@
+{"question":"Selected document: sample_invoice_contoso_two.pdf\nQuestion: What is the outstanding balance?","document_name":"sample_invoice_contoso_two.pdf","expected_answer":"GBP 2,100"}
+{"question":"Selected document: sample_invoice_contoso_two.pdf\nQuestion: What is the payment status?","document_name":"sample_invoice_contoso_two.pdf","expected_answer":"Partially Paid"}
+{"question":"Selected document: sample_invoice_contoso.pdf\nQuestion: What is the total amount?","document_name":"sample_invoice_contoso.pdf","expected_answer":"5180"}
+{"question":"Selected document: sample_invoice_contoso.pdf\nQuestion: What is the vendor name?","document_name":"sample_invoice_contoso.pdf","expected_answer":"Contoso"}
+{"question":"Selected document: invoice-1235.pdf\nQuestion: What is the total amount?","document_name":"invoice-1235.pdf","expected_answer":"115.62"}
+{"question":"Selected document: sample_invoice_contoso.pdf\nQuestion: What is the outstanding balance? If it is not in the document, say it is not available.","document_name":"sample_invoice_contoso.pdf","expected_answer":"not available"}
+{"question":"Selected document: sample_invoice_contoso_two.pdf\nQuestion: How much has been paid?","document_name":"sample_invoice_contoso_two.pdf","expected_answer":"1000"}
+{"question":"Selected document: sample_invoice_contoso_two.pdf\nQuestion: What is the vendor name?","document_name":"sample_invoice_contoso_two.pdf","expected_answer":"Fabrikam"}
+{"question":"Selected document: sample_invoice_contoso.pdf\nQuestion: What is the payment status? If it is not in the document, say it is not available.","document_name":"sample_invoice_contoso.pdf","expected_answer":"not available"}
+{"question":"Selected document: invoice-1235.pdf\nQuestion: What warning is associated with the total amount?","document_name":"invoice-1235.pdf","expected_answer":"Low confidence for total"}
+{"question":"Selected document: sample_invoice_contoso.pdf\nQuestion: What is the vendor name on the Fabrikam invoice? Use only the selected document.","document_name":"sample_invoice_contoso.pdf","expected_answer":"Contoso"}

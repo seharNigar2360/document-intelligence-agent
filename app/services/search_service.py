@@ -91,6 +91,11 @@ def list_indexed_documents():
     })
 
 
+def build_document_filter(document_name: str):
+    escaped_document_name = document_name.replace("'", "''")
+    return f"documentName eq '{escaped_document_name}'"
+
+
 def search_documents(query: str, top_k: int = 3, document_name: str | None = None):
     query_embedding = generate_embedding(query)
 
@@ -104,7 +109,7 @@ def search_documents(query: str, top_k: int = 3, document_name: str | None = Non
     filter_expression = None
 
     if document_name:
-        filter_expression = f"documentName eq '{document_name}'"
+        filter_expression = build_document_filter(document_name)
 
     results = search_client.search(
     search_text=query,
