@@ -58,11 +58,19 @@ class InvoiceConfidence(BaseModel):
 
 class InvoiceValidation(BaseModel):
     is_valid: bool
-    subtotal_matches_items: bool
-    total_matches_calculation: bool
+    # None means there was not enough data to run the check.
+    subtotal_matches_items: bool | None = None
+    total_matches_calculation: bool | None = None
     warnings: list[str] = []
 
 class ProcessedInvoice(BaseModel):
     invoice: InvoiceData
     confidence: InvoiceConfidence
     validation: InvoiceValidation
+
+
+class IndexedInvoice(ProcessedInvoice):
+    document_id: str
+    # The name to use when asking about this invoice. It differs from the
+    # uploaded filename when another invoice already uses that filename.
+    document_name: str

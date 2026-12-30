@@ -5,7 +5,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app.services.chunking_service import create_chunks
+from app.services.chunking_service import create_invoice_chunks
 from app.services.document_service import (
     analyze_document_layout,
     analyze_general_document,
@@ -16,7 +16,7 @@ from app.services.content_understanding_service import (
     analyze_invoice_with_content_understanding
 )
 
-from app.models.invoice import ProcessedInvoice
+from app.models.invoice import IndexedInvoice, ProcessedInvoice
 
 app = FastAPI(
     title="Document Intelligence Agent",
@@ -24,15 +24,18 @@ app = FastAPI(
     version="1.0.0"
 )
 
-import json
-import uuid
-
 from app.services.search_service import (
-    list_indexed_documents,
-    upload_document
+    create_document_id,
+    index_document,
+    list_indexed_documents
 )
-from app.services.foundry_agent_service import ask_foundry_agent
+from app.services.foundry_agent_service import (
+    ConversationMismatchError,
+    ask_foundry_agent
+)
 
+# The Azure clients block while they wait, so endpoints that use them are plain
+# "def" functions. FastAPI runs those in a thread pool.
 web_directory = Path(__file__).resolve().parent / "web"
 app.mount("/static", StaticFiles(directory=web_directory), name="static")
 
@@ -43,9 +46,9 @@ def root():
 
 
 @app.post("/api/documents/analyze")
-async def analyze_document(file: UploadFile = File(...)):
+def analyze_document(file: UploadFile = File(...)):
     try:
-        file_bytes = await file.read()
+        file_bytes = file.file.read()
         return analyze_invoice(file_bytes)
     except Exception as error:
         raise HTTPException(status_code=500, detail=str(error))
@@ -60,30 +63,30 @@ def get_indexed_documents():
 
 
 @app.post("/api/documents/layout")
-async def analyze_layout(file: UploadFile = File(...)):
+def analyze_layout(file: UploadFile = File(...)):
     try:
-        file_bytes = await file.read()
+        file_bytes = file.file.read()
         return analyze_document_layout(file_bytes)
     except Exception as error:
         raise HTTPException(status_code=500, detail=str(error))
 
 
 @app.post("/api/documents/general")
-async def analyze_general_document_endpoint(file: UploadFile = File(...)):
+def analyze_general_document_endpoint(file: UploadFile = File(...)):
     try:
-        file_bytes = await file.read()
+        file_bytes = file.file.read()
         return analyze_general_document(file_bytes)
     except Exception as error:
         raise HTTPException(status_code=500, detail=str(error))
 
 @app.post(
     "/api/documents/analyze-foundry",
-    response_model=ProcessedInvoice
+    response_model=IndexedInvoice
 )
-async def analyze_invoice_foundry(file: UploadFile = File(...)):
+def analyze_invoice_foundry(file: UploadFile = File(...)):
 
     try:
-        file_bytes = await file.read()
+        file_bytes = file.file.read()
 
         # 1. Analyze the actual invoice
         result = analyze_invoice_with_content_understanding(
@@ -93,35 +96,22 @@ async def analyze_invoice_foundry(file: UploadFile = File(...)):
         # 2. Validate the structured invoice result
         processed_invoice = ProcessedInvoice.model_validate(result)
 
-        # 3. Convert the structured result to searchable text
-        invoice_content = json.dumps(
-            processed_invoice.model_dump(),
-            indent=2,
-            default=str
+        # 3. Index the structured result as searchable text
+        filename = file.filename or "invoice"
+        document_id = create_document_id(filename, file_bytes)
+        document_name = index_document(
+            document_id=document_id,
+            filename=filename,
+            chunks=create_invoice_chunks(processed_invoice.model_dump()),
+            document_type="invoice"
         )
-        document_id = str(uuid.uuid4())
-        chunks = create_chunks(invoice_content)
 
-        for index, chunk in enumerate(chunks):
-
-            chunk_id = f"{uuid.uuid4()}-{index}"
-
-            upload_document(
-                document_id=chunk_id,
-                document_name=file.filename,
-                content=chunk,
-                document_type="invoice",
-                page_number=1,
-                metadata=json.dumps({
-                    "source": "content-understanding",
-                    "original_filename": file.filename,
-                    "document_id": document_id,
-                    "chunk_index": index
-                })
-            )
-
-        # 6. Return the extracted invoice as before
-        return processed_invoice
+        # 4. Return the extracted invoice and the name to ask about it with
+        return IndexedInvoice(
+            **processed_invoice.model_dump(),
+            document_id=document_id,
+            document_name=document_name
+        )
 
     except Exception as e:
         raise HTTPException(
@@ -136,7 +126,7 @@ class QuestionRequest(BaseModel):
 
 
 @app.post("/api/ask")
-async def ask_question(request: QuestionRequest):
+def ask_question(request: QuestionRequest):
     try:
         result = ask_foundry_agent(
             request.question,
@@ -145,5 +135,7 @@ async def ask_question(request: QuestionRequest):
         )
         result["document_name"] = request.document_name
         return result
+    except ConversationMismatchError as error:
+        raise HTTPException(status_code=409, detail=str(error))
     except Exception as error:
         raise HTTPException(status_code=500, detail=str(error))

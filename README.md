@@ -10,6 +10,10 @@ The application owns document retrieval. For each question it queries the existi
 documentName eq '<selected filename>'
 ```
 
+Document names in the index are unique. Uploading the same file again replaces
+its chunks. A different file with a filename already in use is stored as
+`name (<id>).ext`, and the upload response returns that `document_name`.
+
 Only those filtered chunks are supplied to the Foundry agent as answer context. Foundry provides answer generation and conversation memory. The Foundry Azure AI Search tool must remain removed from `DocumentIntelligenceAgent`; it does not enforce the selected-document filter.
 
 ## Prerequisites
@@ -58,10 +62,10 @@ Open `http://127.0.0.1:8000`.
 
 ## Validation
 
-Run the focused deterministic test for the application-controlled retrieval boundary:
+Run the offline tests, which do not call Azure:
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest app.tests.test_foundry_agent_service
+.\.venv\Scripts\python.exe -m unittest app.tests.test_foundry_agent_service app.tests.test_search_service app.tests.test_invoice_processing app.tests.test_api
 ```
 
 Run the live regression against Azure AI Search and Foundry:
@@ -107,6 +111,9 @@ question for the same selected invoice continues that conversation.
   sending any question for that document. This prevents prior conversation
   context from crossing document boundaries.
 - **Uploading and selecting a new invoice** also starts a new conversation.
+
+Each Foundry conversation is tagged with its document. The API returns `409` if
+a conversation is continued with a different document.
 
 The application does not persist conversation IDs or message history locally.
 Foundry retention and deletion are governed by the configured Foundry project

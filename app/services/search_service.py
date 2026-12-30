@@ -1,8 +1,10 @@
+import hashlib
 import json
 import os
 import ast
 import operator
 import re
+from pathlib import PurePath
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -38,6 +40,9 @@ search_client = SearchClient(
         os.getenv("AZURE_SEARCH_API_KEY")
     )
 )
+
+
+SELECTED_DOCUMENT_TOP_K = 50
 
 
 def generate_embedding(text: str):
@@ -78,6 +83,92 @@ def upload_document(
     return result
 
 
+def create_document_id(filename: str, file_bytes: bytes):
+    """Return the same ID whenever the same file is uploaded again."""
+    return hashlib.sha256(
+        filename.encode("utf-8") + b"\0" + file_bytes
+    ).hexdigest()[:32]
+
+
+def find_document_chunks(document_name: str):
+    """Return {chunk ID: document ID} for every chunk with this name."""
+    results = search_client.search(
+        search_text="*",
+        filter=build_document_filter(document_name),
+        select=["id", "metadata"]
+    )
+    chunks = {}
+
+    for result in results:
+        try:
+            metadata = json.loads(result["metadata"])
+        except (KeyError, TypeError, json.JSONDecodeError):
+            metadata = {}
+
+        chunks[result["id"]] = metadata.get("document_id")
+
+    return chunks
+
+
+def index_document(
+    document_id: str,
+    filename: str,
+    chunks: list[str],
+    document_type: str
+):
+    """Index a document and return the unique name it is stored under.
+
+    Uploading the same file again replaces its chunks. A different file with
+    a filename already in use is stored as "name (<id>).ext", so that
+    filtering by name never mixes two documents.
+    """
+    document_name = filename
+    existing_chunks = find_document_chunks(document_name)
+
+    if any(owner != document_id for owner in existing_chunks.values()):
+        path = PurePath(filename)
+        document_name = f"{path.stem} ({document_id[:8]}){path.suffix}"
+        existing_chunks = find_document_chunks(document_name)
+
+    documents = [
+        {
+            "id": f"{document_id}-{index}",
+            "documentName": document_name,
+            "content": chunk,
+            "documentType": document_type,
+            "pageNumber": 1,
+            "metadata": json.dumps({
+                "source": "content-understanding",
+                "original_filename": filename,
+                "document_id": document_id,
+                "chunk_index": index
+            }),
+            "contentVector": generate_embedding(chunk)
+        }
+        for index, chunk in enumerate(chunks)
+    ]
+
+    results = search_client.upload_documents(documents=documents)
+
+    if not all(result.succeeded for result in results):
+        raise RuntimeError("Some invoice chunks could not be indexed.")
+
+    # Remove chunks left over from an earlier upload that had more of them.
+    new_ids = {document["id"] for document in documents}
+    stale_ids = [
+        chunk_id
+        for chunk_id, owner in existing_chunks.items()
+        if owner == document_id and chunk_id not in new_ids
+    ]
+
+    if stale_ids:
+        search_client.delete_documents(
+            documents=[{"id": chunk_id} for chunk_id in stale_ids]
+        )
+
+    return document_name
+
+
 def list_indexed_documents():
     results = search_client.search(
         search_text="*",
@@ -96,7 +187,16 @@ def build_document_filter(document_name: str):
     return f"documentName eq '{escaped_document_name}'"
 
 
-def search_documents(query: str, top_k: int = 3, document_name: str | None = None):
+def search_documents(
+    query: str,
+    top_k: int | None = None,
+    document_name: str | None = None
+):
+    if top_k is None:
+        # One invoice is small enough to retrieve whole, which totals and
+        # line-item questions need.
+        top_k = SELECTED_DOCUMENT_TOP_K if document_name else 3
+
     query_embedding = generate_embedding(query)
 
     vector_query = VectorizedQuery(

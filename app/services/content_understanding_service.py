@@ -113,7 +113,7 @@ def build_invoice_data(fields):
         items = raw_line_items["value"]
 
         if items:
-            line_items = items
+            line_items = [item for item in items if item]
 
     return {
         "invoice_number": get_field_value(fields, "invoice_number"),
@@ -164,60 +164,69 @@ def build_invoice_confidence(fields):
     }
 
 def validate_invoice(invoice):
+    """Check invoice arithmetic.
+
+    Each check is True (matches), False (does not match) or None (there was
+    not enough data to check). An invoice is valid only when its total was
+    actually checked and nothing failed.
+    """
     warnings = []
 
-    subtotal_matches_items = True
-    total_matches_calculation = True
+    subtotal = invoice["subtotal"]
+    total = invoice["total"]
+    subtotal_matches_items = None
+    total_matches_calculation = None
 
     # Check line items against subtotal
-    if invoice["line_items"] and invoice["subtotal"] is not None:
-        items_total = sum(
-            item.get("amount", 0) or 0
-            for item in invoice["line_items"]
-        )
+    amounts = [item.get("amount") for item in invoice["line_items"]]
+    items_total = None
 
-        subtotal_matches_items = abs(
-            items_total - invoice["subtotal"]
-        ) < 0.01
+    if amounts and None in amounts:
+        warnings.append(
+            "Some line items have no amount, so they could not be checked."
+        )
+    elif amounts:
+        items_total = sum(amounts)
+
+    if subtotal is None:
+        warnings.append("Subtotal is missing.")
+    elif items_total is not None:
+        subtotal_matches_items = amounts_match(items_total, subtotal)
 
         if not subtotal_matches_items:
-            warnings.append(
-                "Line item total does not match subtotal."
-            )
+            warnings.append("Line item total does not match subtotal.")
 
-    # Check subtotal + tax - discount = total
-    if (
-        invoice["subtotal"] is not None
-        and invoice["tax"] is not None
-        and invoice["discount"] is not None
-        and invoice["total"] is not None
-    ):
-        calculated_total = (
-            invoice["subtotal"]
-            + invoice["tax"]
-            - invoice["discount"]
+    # Check subtotal + tax - discount = total. Many invoices have no tax or
+    # discount, so a missing value counts as zero.
+    base = subtotal if subtotal is not None else items_total
+
+    if total is None:
+        warnings.append("Total is missing.")
+    elif base is None:
+        warnings.append("Total could not be checked.")
+    else:
+        total_matches_calculation = amounts_match(
+            base + (invoice["tax"] or 0) - (invoice["discount"] or 0),
+            total
         )
-
-        total_matches_calculation = abs(
-            calculated_total - invoice["total"]
-        ) < 0.01
 
         if not total_matches_calculation:
             warnings.append(
                 "Subtotal, tax, and discount do not match total."
             )
 
-    is_valid = (
-        subtotal_matches_items
-        and total_matches_calculation
-    )
-
     return {
-        "is_valid": is_valid,
+        "is_valid": (
+            total_matches_calculation is True
+            and subtotal_matches_items is not False
+        ),
         "subtotal_matches_items": subtotal_matches_items,
         "total_matches_calculation": total_matches_calculation,
         "warnings": warnings
     }
+
+def amounts_match(first, second):
+    return abs(first - second) < 0.01
 
 def add_confidence_warnings(confidence):
     warnings = []
@@ -235,12 +244,21 @@ def add_confidence_warnings(confidence):
 def normalize_currency(currency):
     currency_map = {
         "£": "GBP",
+        "POUND": "GBP",
+        "POUNDS": "GBP",
+        "POUNDS STERLING": "GBP",
         "$": "USD",
+        "US$": "USD",
+        "US DOLLARS": "USD",
         "€": "EUR",
+        "EURO": "EUR",
+        "EUROS": "EUR",
         "¥": "JPY"
     }
 
-    if not currency:
+    if not currency or not currency.strip():
         return None
 
-    return currency_map.get(currency, currency)
+    cleaned = currency.strip().upper()
+
+    return currency_map.get(cleaned, cleaned)

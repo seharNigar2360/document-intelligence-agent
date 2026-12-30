@@ -1,0 +1,82 @@
+import threading
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.services.foundry_agent_service import ConversationMismatchError
+
+
+EXTRACTED = {
+    "invoice": {"invoice_number": "INV-1", "total": 10},
+    "confidence": {},
+    "validation": {
+        "is_valid": False,
+        "subtotal_matches_items": None,
+        "total_matches_calculation": None
+    }
+}
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(app)
+
+    @patch("app.main.index_document", return_value="invoice (abc).pdf")
+    @patch(
+        "app.main.analyze_invoice_with_content_understanding",
+        return_value=EXTRACTED
+    )
+    def test_upload_returns_the_indexed_document_name(
+        self, analyze, index_document
+    ):
+        response = self.client.post(
+            "/api/documents/analyze-foundry",
+            files={"file": ("invoice.pdf", b"content")}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["document_name"], "invoice (abc).pdf"
+        )
+        analyze.assert_called_once_with(b"content")
+        index_document.assert_called_once()
+
+    @patch(
+        "app.main.ask_foundry_agent",
+        side_effect=ConversationMismatchError("different document")
+    )
+    def test_conversation_mismatch_is_a_conflict(self, _):
+        response = self.client.post("/api/ask", json={"question": "Total?"})
+
+        self.assertEqual(response.status_code, 409)
+
+    def test_questions_are_answered_at_the_same_time(self):
+        # Each answer waits for the other, so this fails if requests queue.
+        barrier = threading.Barrier(2, timeout=5)
+
+        def answer(*_):
+            barrier.wait()
+            return {"answer": "ok", "sources": [], "conversation_id": "c"}
+
+        statuses = []
+
+        def ask():
+            statuses.append(self.client.post(
+                "/api/ask", json={"question": "Total?"}
+            ).status_code)
+
+        with patch("app.main.ask_foundry_agent", side_effect=answer), \
+                self.client:
+            threads = [threading.Thread(target=ask) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(statuses, [200, 200])
+
+
+if __name__ == "__main__":
+    unittest.main()

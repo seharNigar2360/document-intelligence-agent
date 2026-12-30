@@ -1,21 +1,31 @@
 import unittest
 from unittest.mock import patch
 
-from app.services.foundry_agent_service import ask_foundry_agent
+from app.services.foundry_agent_service import (
+    ConversationMismatchError,
+    ask_foundry_agent,
+    get_document_key
+)
 
 
 class FakeConversations:
     def __init__(self):
         self.created = False
         self.retrieved_id = None
+        self.metadata = None
 
-    def create(self):
+    def create(self, metadata):
         self.created = True
+        self.metadata = metadata
         return type("Conversation", (), {"id": "conversation-1"})()
 
     def retrieve(self, conversation_id):
         self.retrieved_id = conversation_id
-        return type("Conversation", (), {"id": conversation_id})()
+        return type(
+            "Conversation",
+            (),
+            {"id": conversation_id, "metadata": self.metadata}
+        )()
 
 
 class FakeResponses:
@@ -85,6 +95,9 @@ class FoundryAgentServiceTests(unittest.TestCase):
         foundry_client = FakeFoundryClient()
         get_foundry_openai_client.return_value = foundry_client
         search_documents.return_value = []
+        foundry_client.conversations.metadata = {
+            "document_key": get_document_key("selected-invoice.pdf")
+        }
 
         result = ask_foundry_agent(
             "What was the total?",
@@ -98,6 +111,31 @@ class FoundryAgentServiceTests(unittest.TestCase):
             "conversation-existing"
         )
         self.assertEqual(result["conversation_id"], "conversation-existing")
+
+    @patch("app.services.foundry_agent_service.search_documents")
+    @patch("app.services.foundry_agent_service.get_foundry_openai_client")
+    def test_rejects_a_conversation_from_another_document(
+        self,
+        get_foundry_openai_client,
+        search_documents
+    ):
+        foundry_client = FakeFoundryClient()
+        get_foundry_openai_client.return_value = foundry_client
+
+        for metadata in (
+            None,
+            {"document_key": get_document_key("other-invoice.pdf")}
+        ):
+            foundry_client.conversations.metadata = metadata
+
+            with self.assertRaises(ConversationMismatchError):
+                ask_foundry_agent(
+                    "What was the total?",
+                    conversation_id="conversation-existing",
+                    document_name="selected-invoice.pdf"
+                )
+
+        self.assertIsNone(foundry_client.responses.input)
 
 
 if __name__ == "__main__":

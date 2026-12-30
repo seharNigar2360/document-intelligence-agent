@@ -1,3 +1,4 @@
+import hashlib
 import os
 import json
 
@@ -17,6 +18,15 @@ FOUNDRY_AGENT_NAME = os.getenv(
     "DocumentIntelligenceAgent"
 )
 FOUNDRY_AGENT_VERSION = os.getenv("FOUNDRY_AGENT_VERSION", "2")
+
+
+class ConversationMismatchError(Exception):
+    """The conversation was started for a different document."""
+
+
+def get_document_key(document_name: str | None):
+    # Foundry limits metadata length, so store a fixed-size hash of the name.
+    return hashlib.sha256((document_name or "").encode("utf-8")).hexdigest()
 
 
 def get_foundry_openai_client():
@@ -70,16 +80,27 @@ def ask_foundry_agent(
 ):
     client = get_foundry_openai_client()
 
+    document_key = get_document_key(document_name)
+
+    if conversation_id:
+        conversation = client.conversations.retrieve(conversation_id)
+        metadata = conversation.metadata or {}
+
+        if metadata.get("document_key") != document_key:
+            raise ConversationMismatchError(
+                "This conversation belongs to a different document. "
+                "Ask again to start a new conversation."
+            )
+    else:
+        conversation = client.conversations.create(
+            metadata={"document_key": document_key}
+        )
+
     documents = search_documents(
         question,
         document_name=document_name
     )
     retrieval_context, sources = build_retrieval_context(documents)
-
-    if conversation_id:
-        conversation = client.conversations.retrieve(conversation_id)
-    else:
-        conversation = client.conversations.create()
 
     response = client.responses.create(
         conversation=conversation.id,
