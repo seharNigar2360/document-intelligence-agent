@@ -34,7 +34,25 @@
         </label>
         <input id="invoice-file" name="file" type="file" accept=".pdf,image/*" hidden required>
         <button class="primary-button" id="analyze-button" type="submit"><i data-lucide="sparkles"></i> Analyze invoice</button>
+        <p id="upload-notice" class="upload-notice" role="status" hidden></p>
       </form>
+    </section>
+
+    <section class="panel library-panel" aria-labelledby="library-heading">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">Library</p>
+          <h2 id="library-heading">Uploaded invoices</h2>
+        </div>
+        <span class="status-pill" id="library-count">Loading</span>
+      </div>
+      <p id="library-empty" class="library-empty" hidden></p>
+      <div id="library-scroll" class="library-scroll" hidden>
+        <table class="library-table">
+          <thead><tr><th>Invoice no.</th><th>Vendor</th><th>Date</th><th>Total</th><th>File</th></tr></thead>
+          <tbody id="library-rows"></tbody>
+        </table>
+      </div>
     </section>
 
     <section class="content-grid">
@@ -63,7 +81,10 @@
           </div>
           <button class="icon-button" id="new-chat-button" type="button" title="Start a new conversation" aria-label="Start a new conversation"><i data-lucide="rotate-ccw"></i></button>
         </div>
-        <label class="document-picker" for="document-select"><i data-lucide="folder-search-2"></i><select id="document-select" disabled><option value="">Select an indexed document</option></select></label>
+        <div class="document-row">
+          <label class="document-picker" for="document-select"><i data-lucide="folder-search-2"></i><select id="document-select" disabled><option value="">Select an indexed document</option></select></label>
+          <button class="icon-button danger" id="delete-button" type="button" title="Delete selected invoice" aria-label="Delete selected invoice" disabled><i data-lucide="trash-2"></i></button>
+        </div>
         <div id="chat-messages" class="chat-messages" aria-live="polite">
           <div class="chat-empty"><i data-lucide="message-square-text"></i><p>Analyze an invoice, then ask about amounts, payment status, or compare documents.</p></div>
         </div>

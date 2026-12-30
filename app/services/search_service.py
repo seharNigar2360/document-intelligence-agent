@@ -169,17 +169,75 @@ def index_document(
     return document_name
 
 
-def list_indexed_documents():
-    results = search_client.search(
+def delete_document(document_name: str):
+    """Delete every chunk of one document and return how many there were."""
+    chunk_ids = list(find_document_chunks(document_name))
+
+    # Azure AI Search accepts at most 1000 documents per request.
+    for start in range(0, len(chunk_ids), 1000):
+        results = search_client.delete_documents(documents=[
+            {"id": chunk_id}
+            for chunk_id in chunk_ids[start:start + 1000]
+        ])
+
+        if not all(result.succeeded for result in results):
+            raise RuntimeError("Some invoice chunks could not be deleted.")
+
+    return len(chunk_ids)
+
+
+INVOICE_SUMMARY_FIELDS = (
+    "invoice_number", "vendor", "invoice_date", "total", "currency"
+)
+
+
+def summarize_invoice(content: str):
+    """Read the main invoice details from an invoice's first chunk."""
+    try:
+        invoice = json.loads(content)["invoice"]
+        return {field: invoice.get(field) for field in INVOICE_SUMMARY_FIELDS}
+    except (AttributeError, KeyError, TypeError, json.JSONDecodeError):
+        pass
+
+    # Invoices indexed by earlier versions have a first chunk that is cut off
+    # partway through the JSON, so read each field on its own.
+    summary = {}
+
+    for field in INVOICE_SUMMARY_FIELDS:
+        match = re.search(
+            rf'"{field}":\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?)',
+            content or ""
+        )
+        summary[field] = json.loads(match.group(1)) if match else None
+
+    return summary
+
+
+def list_indexed_invoices():
+    """Return the name and main details of every indexed invoice."""
+    first_chunks = {}
+
+    for result in search_client.search(
         search_text="*",
-        select=["documentName"],
-        top=1000
-    )
-    return sorted({
-        result["documentName"]
-        for result in results
-        if result.get("documentName")
-    })
+        select=["documentName", "metadata", "content"]
+    ):
+        name = result.get("documentName")
+
+        if not name:
+            continue
+
+        try:
+            chunk_index = json.loads(result["metadata"])["chunk_index"]
+        except (KeyError, TypeError, json.JSONDecodeError):
+            chunk_index = 0
+
+        if name not in first_chunks or chunk_index < first_chunks[name][0]:
+            first_chunks[name] = (chunk_index, result["content"])
+
+    return [
+        {"document_name": name, **summarize_invoice(first_chunks[name][1])}
+        for name in sorted(first_chunks)
+    ]
 
 
 def build_document_filter(document_name: str):

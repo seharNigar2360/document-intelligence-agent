@@ -52,6 +52,34 @@ class ApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 409)
 
+    @patch(
+        "app.main.list_indexed_invoices",
+        return_value=[{"document_name": "a.pdf", "vendor": "Shop"}]
+    )
+    def test_lists_uploaded_invoices(self, _):
+        self.assertEqual(self.client.get("/api/documents").json(), {
+            "documents": ["a.pdf"],
+            "invoices": [{"document_name": "a.pdf", "vendor": "Shop"}]
+        })
+
+    @patch("app.main.delete_document", side_effect=[2, 0])
+    def test_deletes_a_document_by_exact_name(self, delete_document):
+        name = "a/b & c's #1.pdf"
+
+        for expected_status in (200, 404):
+            response = self.client.delete(
+                "/api/documents", params={"document_name": name}
+            )
+            self.assertEqual(response.status_code, expected_status)
+            delete_document.assert_called_with(name)
+
+    def test_delete_requires_a_document_name(self):
+        with patch("app.main.delete_document") as delete_document:
+            for url in ("/api/documents", "/api/documents?document_name="):
+                self.assertEqual(self.client.delete(url).status_code, 422)
+
+        delete_document.assert_not_called()
+
     def test_questions_are_answered_at_the_same_time(self):
         # Each answer waits for the other, so this fails if requests queue.
         barrier = threading.Barrier(2, timeout=5)

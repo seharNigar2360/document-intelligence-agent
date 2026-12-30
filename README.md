@@ -100,6 +100,12 @@ In the Microsoft Foundry **Evaluations** page, create a **Dataset** evaluation u
 
 Do not create an agent-target evaluation that calls `DocumentIntelligenceAgent` directly. The agent has no Search tool by design; Foundry quality evaluation must assess the application-captured response and filtered context. The application regression is the authoritative selected-document-isolation check.
 
+## Deleting Invoices
+
+The delete button removes the selected invoice's chunks from Azure AI Search
+after a confirmation. This cannot be undone. It does not delete Foundry
+conversations about that invoice.
+
 ## Conversation Lifecycle
 
 The browser stores only the active Foundry `conversation_id`. Sending another

@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -26,8 +26,9 @@ app = FastAPI(
 
 from app.services.search_service import (
     create_document_id,
+    delete_document,
     index_document,
-    list_indexed_documents
+    list_indexed_invoices
 )
 from app.services.foundry_agent_service import (
     ConversationMismatchError,
@@ -57,9 +58,27 @@ def analyze_document(file: UploadFile = File(...)):
 @app.get("/api/documents")
 def get_indexed_documents():
     try:
-        return {"documents": list_indexed_documents()}
+        invoices = list_indexed_invoices()
+        return {
+            "documents": [invoice["document_name"] for invoice in invoices],
+            "invoices": invoices
+        }
     except Exception as error:
         raise HTTPException(status_code=500, detail=str(error))
+
+
+# The name is a query parameter because filenames can contain any character.
+@app.delete("/api/documents")
+def delete_indexed_document(document_name: str = Query(min_length=1)):
+    try:
+        deleted_chunks = delete_document(document_name)
+    except Exception as error:
+        raise HTTPException(status_code=500, detail=str(error))
+
+    if not deleted_chunks:
+        raise HTTPException(status_code=404, detail="Invoice not found.")
+
+    return {"document_name": document_name, "deleted_chunks": deleted_chunks}
 
 
 @app.post("/api/documents/layout")

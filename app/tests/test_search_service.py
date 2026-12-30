@@ -6,7 +6,9 @@ from unittest.mock import patch
 from app.services.search_service import (
     build_document_filter,
     create_document_id,
+    delete_document,
     index_document,
+    list_indexed_invoices,
     search_documents
 )
 
@@ -15,11 +17,12 @@ class FakeSearchClient:
     def __init__(self):
         self.documents = {}
 
-    def search(self, search_text, filter, select):
+    def search(self, search_text, select, filter=None):
         return [
             document
             for document in self.documents.values()
-            if build_document_filter(document["documentName"]) == filter
+            if filter is None
+            or build_document_filter(document["documentName"]) == filter
         ]
 
     def upload_documents(self, documents):
@@ -31,6 +34,8 @@ class FakeSearchClient:
     def delete_documents(self, documents):
         for document in documents:
             del self.documents[document["id"]]
+
+        return [SimpleNamespace(succeeded=True) for _ in documents]
 
 
 @patch(
@@ -78,6 +83,46 @@ class IndexDocumentTests(unittest.TestCase):
         self.assertEqual(self.contents(second), ["second"])
         self.assertEqual(self.upload(b"two", ["second"]), second)
         self.assertEqual(len(self.client.documents), 2)
+
+    def test_lists_each_invoice_once_with_its_details(self, _):
+        invoice = {
+            "invoice_number": "INV-1",
+            "vendor": 'The "Best" Shop',
+            "invoice_date": "2026-12-30",
+            "total": 12.5,
+            "currency": "PKR"
+        }
+        content = json.dumps({"invoice": invoice}, indent=2)
+        self.upload(b"one", [content, '{"line_items": []}'])
+
+        # Earlier versions cut the JSON off partway through.
+        self.client.documents["old"] = {
+            "id": "old",
+            "documentName": "a-old.pdf",
+            "content": content[:-5] + ', "line_items": [',
+            "metadata": json.dumps({"chunk_index": 0})
+        }
+        self.client.documents["text"] = {
+            "id": "text",
+            "documentName": "z-text.pdf",
+            "content": "Plain text",
+            "metadata": None
+        }
+
+        self.assertEqual(list_indexed_invoices(), [
+            {"document_name": "a-old.pdf", **invoice},
+            {"document_name": "invoice.pdf", **invoice},
+            {"document_name": "z-text.pdf", **dict.fromkeys(invoice)}
+        ])
+
+    def test_deletes_only_the_named_document(self, _):
+        first = self.upload(b"one", ["a", "b"])
+        second = self.upload(b"two", ["other"])
+
+        self.assertEqual(delete_document(first), 2)
+        self.assertEqual(self.contents(first), [])
+        self.assertEqual(self.contents(second), ["other"])
+        self.assertEqual(delete_document(first), 0)
 
     def test_does_not_replace_documents_indexed_before_file_ids(self, _):
         self.client.documents["old"] = {

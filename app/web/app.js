@@ -1,7 +1,7 @@
 // chatId changes whenever the chat is reset, so late answers can be discarded.
-const state = { documentName: null, conversationId: null, chatId: 0 };
+const state = { documentName: null, conversationId: null, chatId: 0, shownDocument: null, invoices: [] };
 const elements = {
-  uploadForm: document.querySelector("#upload-form"), file: document.querySelector("#invoice-file"), fileLabel: document.querySelector("#file-label"), dropZone: document.querySelector("#drop-zone"), analyze: document.querySelector("#analyze-button"), status: document.querySelector("#invoice-status"), empty: document.querySelector("#invoice-empty"), result: document.querySelector("#invoice-result"), metrics: document.querySelector("#metric-grid"), details: document.querySelector("#detail-list"), lineItems: document.querySelector("#line-items"), warnings: document.querySelector("#warnings"), documentSelect: document.querySelector("#document-select"), chat: document.querySelector("#chat-messages"), chatForm: document.querySelector("#chat-form"), question: document.querySelector("#question"), send: document.querySelector("#send-button"), reset: document.querySelector("#new-chat-button")
+  uploadForm: document.querySelector("#upload-form"), file: document.querySelector("#invoice-file"), fileLabel: document.querySelector("#file-label"), dropZone: document.querySelector("#drop-zone"), analyze: document.querySelector("#analyze-button"), status: document.querySelector("#invoice-status"), empty: document.querySelector("#invoice-empty"), result: document.querySelector("#invoice-result"), metrics: document.querySelector("#metric-grid"), details: document.querySelector("#detail-list"), lineItems: document.querySelector("#line-items"), warnings: document.querySelector("#warnings"), documentSelect: document.querySelector("#document-select"), chat: document.querySelector("#chat-messages"), chatForm: document.querySelector("#chat-form"), question: document.querySelector("#question"), send: document.querySelector("#send-button"), reset: document.querySelector("#new-chat-button"), remove: document.querySelector("#delete-button"), notice: document.querySelector("#upload-notice"), libraryCount: document.querySelector("#library-count"), libraryEmpty: document.querySelector("#library-empty"), libraryScroll: document.querySelector("#library-scroll"), libraryRows: document.querySelector("#library-rows")
 };
 
 function currency(value, code) {
@@ -53,13 +53,92 @@ function showInvoice(data) {
 
   elements.warnings.replaceChildren(...(data.validation.warnings || []).map(warning => createElement("p", warning)));
 }
+function selectDocument(documentName) {
+  state.documentName = documentName || null;
+  elements.question.disabled = !state.documentName;
+  elements.remove.disabled = !state.documentName;
+  markSelected();
+  clearChat();
+}
+async function deleteSelectedDocument() {
+  const documentName = state.documentName;
+  if (!documentName || !confirm(`Delete "${documentName}"?\n\nIts saved details will be permanently removed.`)) return;
+  elements.remove.disabled = true;
+  try {
+    await request(`/api/documents?document_name=${encodeURIComponent(documentName)}`, { method: "DELETE" });
+    // Update the list here: the search index can take a moment to catch up.
+    state.invoices = state.invoices.filter(invoice => invoice.document_name !== documentName);
+    if (state.shownDocument === documentName) {
+      state.shownDocument = null;
+      elements.result.hidden = true;
+      elements.empty.hidden = false;
+      setStatus("Waiting for upload");
+    }
+    if (state.documentName === documentName) selectDocument(null);
+    renderInvoices();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    elements.remove.disabled = !state.documentName;
+  }
+}
 async function request(url, options) { const response = await fetch(url, options); if (!response.ok) { const body = await response.json().catch(() => ({})); const error = new Error(body.detail || "Request failed."); error.status = response.status; throw error; } return response.json(); }
-async function loadDocuments(selectedDocument = state.documentName) { try { const data = await request("/api/documents"); elements.documentSelect.innerHTML = '<option value="">Select an indexed document</option>'; data.documents.forEach((documentName) => { const option = new Option(documentName, documentName, false, documentName === selectedDocument); elements.documentSelect.add(option); }); elements.documentSelect.disabled = false; } catch (error) { console.error("Unable to load indexed documents:", error); } }
-elements.file.addEventListener("change", () => { const [file] = elements.file.files; elements.fileLabel.textContent = file ? file.name : "Choose an invoice or drop it here"; });
+function renderInvoices() {
+  const count = state.invoices.length;
+  elements.libraryCount.textContent = `${count} ${count === 1 ? "invoice" : "invoices"}`;
+  elements.libraryEmpty.textContent = "No invoices uploaded yet.";
+  elements.libraryEmpty.hidden = count > 0;
+  elements.libraryScroll.hidden = count === 0;
+  elements.libraryRows.replaceChildren(...state.invoices.map(invoice => {
+    const select = createElement("button", invoice.document_name);
+    select.type = "button";
+    select.addEventListener("click", () => selectDocument(invoice.document_name));
+    const cells = [invoice.invoice_number || "-", invoice.vendor || "-", invoice.invoice_date || "-", invoice.total == null ? "-" : currency(invoice.total, invoice.currency), select];
+    const row = createElement("tr", cells.map(cell => createElement("td", cell)));
+    row.dataset.documentName = invoice.document_name;
+    return row;
+  }));
+  elements.documentSelect.replaceChildren(new Option("Select an indexed document", ""), ...state.invoices.map(invoice => new Option(invoice.document_name, invoice.document_name)));
+  elements.documentSelect.disabled = false;
+  markSelected();
+  updateUploadNotice();
+}
+function markSelected() {
+  elements.documentSelect.value = state.documentName || "";
+  [...elements.libraryRows.rows].forEach(row => row.classList.toggle("is-selected", row.dataset.documentName === state.documentName));
+}
+function updateUploadNotice() {
+  const file = elements.file.files[0];
+  const isUploaded = Boolean(file) && file.name !== state.shownDocument && state.invoices.some(invoice => invoice.document_name === file.name);
+  elements.notice.hidden = !isUploaded;
+  elements.notice.textContent = isUploaded ? `"${file.name}" is already uploaded. You can select it in the list below instead.` : "";
+}
+// The search index can take a moment to catch up after an upload, so the
+// invoice that was just uploaded is passed in and added if it is missing.
+async function loadInvoices(uploaded = null) {
+  try {
+    state.invoices = (await request("/api/documents")).invoices;
+  } catch (error) {
+    console.error("Unable to load uploaded invoices:", error);
+    if (!uploaded) {
+      elements.libraryCount.textContent = "Unavailable";
+      elements.libraryEmpty.textContent = "Your uploaded invoices could not be loaded. Refresh the page to try again.";
+      elements.libraryEmpty.hidden = false;
+      return;
+    }
+  }
+  if (uploaded) {
+    state.invoices = [...state.invoices.filter(invoice => invoice.document_name !== uploaded.document_name), { ...uploaded.invoice, document_name: uploaded.document_name }];
+    state.invoices.sort((first, second) => first.document_name.localeCompare(second.document_name));
+  }
+  renderInvoices();
+}
+elements.file.addEventListener("change", () => { const [file] = elements.file.files; elements.fileLabel.textContent = file ? file.name : "Choose an invoice or drop it here"; updateUploadNotice(); });
 ["dragenter", "dragover"].forEach(eventName => elements.dropZone.addEventListener(eventName, event => { event.preventDefault(); elements.dropZone.classList.add("is-dragging"); })); ["dragleave", "drop"].forEach(eventName => elements.dropZone.addEventListener(eventName, event => { event.preventDefault(); elements.dropZone.classList.remove("is-dragging"); })); elements.dropZone.addEventListener("drop", event => { elements.file.files = event.dataTransfer.files; elements.file.dispatchEvent(new Event("change")); });
-elements.uploadForm.addEventListener("submit", async event => { event.preventDefault(); const file = elements.file.files[0]; if (!file) return; elements.analyze.disabled = true; setStatus("Analyzing"); try { const form = new FormData(); form.append("file", file); const data = await request("/api/documents/analyze-foundry", { method: "POST", body: form }); state.documentName = data.document_name; state.conversationId = null; elements.question.disabled = false; elements.send.disabled = false; showInvoice(data); clearChat(); await loadDocuments(data.document_name); setStatus("Ready", "ready"); } catch (error) { setStatus("Analysis failed", "error"); alert(error.message); } finally { elements.analyze.disabled = false; } });
-elements.documentSelect.addEventListener("change", () => { state.documentName = elements.documentSelect.value || null; state.conversationId = null; elements.question.disabled = !state.documentName; elements.send.disabled = !state.documentName; clearChat(); });
+elements.uploadForm.addEventListener("submit", async event => { event.preventDefault(); const file = elements.file.files[0]; if (!file) return; elements.analyze.disabled = true; setStatus("Analyzing"); try { const form = new FormData(); form.append("file", file); const data = await request("/api/documents/analyze-foundry", { method: "POST", body: form }); state.shownDocument = data.document_name; showInvoice(data); selectDocument(data.document_name); await loadInvoices(data); setStatus("Ready", "ready"); } catch (error) { setStatus("Analysis failed", "error"); alert(error.message); } finally { elements.analyze.disabled = false; } });
+elements.documentSelect.addEventListener("change", () => { selectDocument(elements.documentSelect.value); });
 elements.chatForm.addEventListener("submit", async event => { event.preventDefault(); const question = elements.question.value.trim(); if (!question) return; const chatId = state.chatId; addMessage(question, "user"); elements.question.value = ""; elements.send.disabled = true; const processing = addProcessingMessage(); try { const data = await request("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, conversation_id: state.conversationId, document_name: state.documentName }) }); if (chatId !== state.chatId) return; state.conversationId = data.conversation_id; processing.remove(); const answer = data.answer || "No answer returned."; addMessage(answer, "assistant", getCitedSources(answer, data.sources || [])); } catch (error) { if (chatId !== state.chatId) return; if (error.status === 409) state.conversationId = null; processing.remove(); addMessage(`Error: ${error.message}`, "assistant"); } finally { if (chatId === state.chatId) { elements.send.disabled = false; elements.question.focus(); } } });
 elements.reset.addEventListener("click", clearChat);
-loadDocuments();
+elements.remove.addEventListener("click", deleteSelectedDocument);
+loadInvoices();
 lucide.createIcons();
