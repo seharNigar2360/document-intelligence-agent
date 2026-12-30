@@ -33,15 +33,53 @@ class ApiTests(unittest.TestCase):
     ):
         response = self.client.post(
             "/api/documents/analyze-foundry",
-            files={"file": ("invoice.pdf", b"content")}
+            files={"file": ("invoice.pdf", b"%PDF-content")}
         )
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json()["document_name"], "invoice (abc).pdf"
         )
-        analyze.assert_called_once_with(b"content")
+        analyze.assert_called_once_with(b"%PDF-content")
         index_document.assert_called_once()
+
+    @patch("app.main.MAX_UPLOAD_BYTES", 20)
+    @patch("app.main.analyze_invoice_with_content_understanding")
+    def test_rejects_large_and_unsupported_files(self, analyze):
+        for content, expected_status in (
+            (b"%PDF-" + b"x" * 16, 413),
+            (b"<html></html>", 415),
+            (b"", 415)
+        ):
+            response = self.client.post(
+                "/api/documents/analyze-foundry",
+                files={"file": ("invoice.pdf", content)}
+            )
+            self.assertEqual(response.status_code, expected_status)
+
+        analyze.assert_not_called()
+
+    def test_errors_do_not_reveal_internal_details(self):
+        client = TestClient(app, raise_server_exceptions=False)
+
+        with patch(
+            "app.main.ask_foundry_agent",
+            side_effect=RuntimeError("https://internal.example secret")
+        ):
+            response = client.post("/api/ask", json={"question": "Total?"})
+
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn("internal", response.text)
+
+    def test_rejects_empty_and_very_long_questions(self):
+        with patch("app.main.ask_foundry_agent") as ask:
+            for question in ("", "x" * 2001):
+                response = self.client.post(
+                    "/api/ask", json={"question": question}
+                )
+                self.assertEqual(response.status_code, 422)
+
+        ask.assert_not_called()
 
     @patch(
         "app.main.ask_foundry_agent",
