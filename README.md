@@ -1,138 +1,107 @@
 # Document Intelligence Agent
 
-A FastAPI application that extracts invoice data, indexes invoice chunks in Azure AI Search, and answers invoice questions through a Microsoft Foundry prompt agent.
+Upload an invoice, check the extracted details, and ask questions about it in plain English. Every answer comes from the selected invoice and shows its source.
 
-## Architecture
+Built with Python, FastAPI, Azure AI and Microsoft Foundry.
 
-The application owns document retrieval. For each question it queries the existing Azure AI Search `documents-index` with the selected filename using the real Azure AI Search filter:
+![The app showing a list of uploaded invoices, the extracted details of one invoice, and a chat answering questions about it](docs/images/workspace.png)
 
-```text
-documentName eq '<selected filename>'
+*All invoices shown are made-up samples.*
+
+## What it does
+
+- **Reads invoices.** Extracts the vendor, customer, dates, totals and line items from PDFs and images.
+- **Checks the numbers.** Compares line items with the subtotal, and subtotal, tax and discount with the total. Warns when the extraction is uncertain.
+- **Answers questions.** Supports follow-up questions, cites its source, and says when the invoice does not contain the answer.
+- **Keeps invoices organised.** Lists what has been uploaded, warns when a filename is already there, and can delete an invoice.
+
+![A notice saying that the chosen file is already uploaded](docs/images/already-uploaded.png)
+
+## How it works
+
+```mermaid
+flowchart TD
+    A[Invoice PDF or image] --> B[Azure Content Understanding<br/>extracts the fields]
+    B --> C[FastAPI<br/>checks the numbers and splits into chunks]
+    C --> D[Azure OpenAI<br/>creates embeddings]
+    D --> E[(Azure AI Search)]
+    Q[Question] --> F[FastAPI<br/>searches the selected invoice only]
+    E --> F
+    F --> G[Microsoft Foundry agent<br/>writes the answer]
+    G --> H[Answer with its source]
 ```
 
-Document names in the index are unique. Uploading the same file again replaces
-its chunks. A different file with a filename already in use is stored as
-`name (<id>).ext`, and the upload response returns that `document_name`.
+This is retrieval-augmented generation (RAG): the app finds the relevant invoice content first, and the model answers from that content.
 
-Only those filtered chunks are supplied to the Foundry agent as answer context. Foundry provides answer generation and conversation memory. The Foundry Azure AI Search tool must remain removed from `DocumentIntelligenceAgent`; it does not enforce the selected-document filter.
+## Problems solved along the way
 
-## Prerequisites
+**Answers could come from the wrong invoice.** The Foundry agent's built-in search tool was told to use only the selected invoice, but it treated that instruction as ordinary search text and returned another invoice's data. Retrieval now happens in the application with a real database filter, so isolation does not depend on the prompt.
 
-- Python virtual environment with dependencies installed:
+**A conversation could carry over to another invoice.** Switching invoices while an answer was loading could attach the old conversation to the new invoice. Each conversation is now tagged with its invoice, and the server rejects a mismatch.
 
-  ```powershell
-  .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-  ```
+**Incorrect totals passed validation.** The total check was skipped whenever the discount was missing. Each check now reports passed, failed or not checked, and an invoice is valid only if its total was checked.
 
-- Azure CLI authentication for live Foundry calls:
+**Repeat uploads created duplicates.** Document IDs are now based on the filename and contents. The same file replaces itself, and different files that share a name stay separate.
 
-  ```powershell
-  az login --use-device-code
-  az account show
-  ```
+**Long invoices lost information.** Fixed-size chunks cut line items in half. Chunks now follow the structure of the invoice, so every line item stays whole.
 
-- A `.env` file containing the required resource configuration:
+## Testing
 
-  ```text
-  AZURE_OPENAI_API_KEY=
-  AZURE_OPENAI_ENDPOINT=
-  AZURE_OPENAI_EMBEDDING_DEPLOYMENT=
-  AZURE_OPENAI_CHAT_DEPLOYMENT=
-  AZURE_SEARCH_ENDPOINT=
-  AZURE_SEARCH_INDEX=documents-index
-  AZURE_SEARCH_API_KEY=
-  FOUNDRY_PROJECT_ENDPOINT=
-  FOUNDRY_AGENT_NAME=DocumentIntelligenceAgent
-  FOUNDRY_AGENT_VERSION=2
-  AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT=
-  AZURE_DOCUMENT_INTELLIGENCE_KEY=
-  CONTENTUNDERSTANDING_ENDPOINT=
-  CONTENTUNDERSTANDING_KEY=
-  ```
+- **25 offline tests** cover validation, chunking, indexing, conversation isolation and the API, without calling Azure.
+- **An 11-question live regression** checks the answers from the real Azure services, and that every source belongs to the selected invoice. All 11 pass. It covers three invoices, so it catches regressions rather than measuring general accuracy.
 
-Keep secrets out of source control.
+See the [development notes](docs/development.md) for the evaluation workflow.
 
-## Run Locally
+## Run it yourself
 
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
-```
+You need Python 3.12, the Azure CLI, and your own Azure resources:
 
-Open `http://127.0.0.1:8000`.
+| Resource | What the app expects |
+|---|---|
+| Azure Content Understanding | An analyzer named `invoice_intelligence_analyzer_v2` that returns the fields used in [content_understanding_service.py](app/services/content_understanding_service.py) |
+| Azure AI Document Intelligence | Used by the extra `/api/documents/analyze`, `layout` and `general` endpoints |
+| Azure OpenAI | An embedding model deployment |
+| Azure AI Search | An index with the fields `id` (key), `documentName` (filterable), `content`, `documentType`, `pageNumber`, `metadata` and `contentVector` |
+| Microsoft Foundry | A prompt agent with **no** search tool attached |
 
-## Validation
+1. Install the packages:
 
-Run the offline tests, which do not call Azure:
+   ```powershell
+   git clone https://github.com/seharNigar2360/document-intelligence-agent.git
+   cd document-intelligence-agent
+   py -3.12 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
 
-```powershell
-.\.venv\Scripts\python.exe -m unittest app.tests.test_foundry_agent_service app.tests.test_search_service app.tests.test_invoice_processing app.tests.test_api
-```
+2. Create a `.env` file. Git ignores it, so your keys stay on your computer.
 
-Run the live regression against Azure AI Search and Foundry:
+   ```text
+   AZURE_OPENAI_ENDPOINT=
+   AZURE_OPENAI_API_KEY=
+   AZURE_OPENAI_EMBEDDING_DEPLOYMENT=
+   AZURE_SEARCH_ENDPOINT=
+   AZURE_SEARCH_API_KEY=
+   AZURE_SEARCH_INDEX=documents-index
+   FOUNDRY_PROJECT_ENDPOINT=
+   FOUNDRY_AGENT_NAME=DocumentIntelligenceAgent
+   AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT=
+   AZURE_DOCUMENT_INTELLIGENCE_KEY=
+   CONTENTUNDERSTANDING_ENDPOINT=
+   CONTENTUNDERSTANDING_KEY=
+   ```
 
-```powershell
-.\.venv\Scripts\python.exe -m app.tests.test_foundry_regression
-```
+3. Sign in to Azure and start the app:
 
-The live regression verifies expected invoice facts and requires every returned source to belong to the selected document.
+   ```powershell
+   az login
+   .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+   ```
 
-## Application Evaluation
+4. Open `http://127.0.0.1:8000`.
 
-Run the application-level evaluation after changes to prompts, models, retrieval, or citations:
+## Current limits
 
-```powershell
-.\.venv\Scripts\python.exe -m app.tests.run_foundry_evaluation
-```
-
-The command writes two timestamped artifacts under `evals/results/`:
-
-- `invoice-regression-v1-*.json`: per-case answers, citations, pass/fail data, and total duration.
-- `foundry-invoice-evaluation-v1-*.jsonl`: Foundry-compatible evaluation data with `query`, `response`, filtered `context`, and `ground_truth`.
-
-## Foundry Quality Evaluation
-
-In the Microsoft Foundry **Evaluations** page, create a **Dataset** evaluation using the generated `foundry-invoice-evaluation-v1-*.jsonl` file.
-
-1. Select **Individual turns**.
-2. Select `gpt-5` as the judge model.
-3. Select **Groundedness**, **Relevance**, **Similarity**, and **Response completeness**.
-4. Submit the evaluation and compare its scores with the established baseline.
-
-Do not create an agent-target evaluation that calls `DocumentIntelligenceAgent` directly. The agent has no Search tool by design; Foundry quality evaluation must assess the application-captured response and filtered context. The application regression is the authoritative selected-document-isolation check.
-
-## Deleting Invoices
-
-The delete button removes the selected invoice's chunks from Azure AI Search
-after a confirmation. This cannot be undone. It does not delete Foundry
-conversations about that invoice.
-
-## Conversation Lifecycle
-
-The browser stores only the active Foundry `conversation_id`. Sending another
-question for the same selected invoice continues that conversation.
-
-- **New conversation** discards the local conversation ID. The next question
-  creates a new Foundry conversation.
-- **Selecting a different document** discards the local conversation ID before
-  sending any question for that document. This prevents prior conversation
-  context from crossing document boundaries.
-- **Uploading and selecting a new invoice** also starts a new conversation.
-
-Each Foundry conversation is tagged with its document. The API returns `409` if
-a conversation is continued with a different document.
-
-The application does not persist conversation IDs or message history locally.
-Foundry retention and deletion are governed by the configured Foundry project
-policy; discarded conversation IDs are no longer reachable through this UI.
-
-## Current Scope
-
-The legacy direct Responses API path contained a calculator tool. The current
-Foundry prompt-agent path does not expose that tool because Foundry prompt-agent
-invocations reject application-supplied function tools. Calculation questions
-are deferred until a hosted Foundry agent with an application-controlled
-calculator tool is introduced.
-
-Before production use, confirm the Foundry project's conversation retention and
-deletion policy with the resource owner. Record the approved duration and
-deletion process here; this application does not delete Foundry conversations.
+- There is no login, so anyone who can open the app can see and delete every invoice. Run it locally, or add authentication before deploying it.
+- Bank details are not extracted.
+- The agent has no calculator tool, so answers that need new calculations should be checked.
+- An invoice's details panel is filled in only right after it is uploaded.
